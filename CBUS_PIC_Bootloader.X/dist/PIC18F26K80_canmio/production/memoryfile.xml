@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project>
-  <executable name="dist/PIC18F26K80_canmio/production\CBUS_PIC_Bootloader2.X.production.hex">
+  <executable name="dist/PIC18F26K80_canmio/production\CBUS_PIC_Bootloader.X.production.hex">
     <memory name="program">
       <units>bytes</units>
       <length>2048</length>
