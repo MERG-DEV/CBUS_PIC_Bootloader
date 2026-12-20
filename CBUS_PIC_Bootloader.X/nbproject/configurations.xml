@@ -5,12 +5,8 @@
                    displayName="Header Files"
                    projectFiles="true">
       <logicalFolder name="f2" displayName="CBUS_PIC_Bootloader" projectFiles="true">
-        <itemPath>../bl_romops.h</itemPath>
-        <itemPath>../hwsettings.h</itemPath>
-        <itemPath>../module.h</itemPath>
-      </logicalFolder>
-      <logicalFolder name="f3" displayName="cbusdefs" projectFiles="true">
-        <itemPath>../../cbusdefs/cbusdefs.h</itemPath>
+        <itemPath>../main.h</itemPath>
+        <itemPath>C:/Users/ianwh/github/CBUS_PIC_Bootloader/nvm.h</itemPath>
       </logicalFolder>
       <logicalFolder name="f4" displayName="VLCB-defs" projectFiles="true">
         <itemPath>../../VLCB-defs/vlcbdefs.h</itemPath>
@@ -33,9 +29,8 @@
                    displayName="Source Files"
                    projectFiles="true">
       <logicalFolder name="f1" displayName="CBUS_PIC_Bootloader" projectFiles="true">
-        <itemPath>../bl_romops.c</itemPath>
-        <itemPath>../hwsettings.c</itemPath>
         <itemPath>../main.c</itemPath>
+        <itemPath>C:/Users/ianwh/github/CBUS_PIC_Bootloader/nvm.c</itemPath>
       </logicalFolder>
     </logicalFolder>
   </logicalFolder>
@@ -97,7 +92,7 @@
         <property key="define-macros" value="HARDWARE=HW_CANMIO"/>
         <property key="disable-optimizations" value="false"/>
         <property key="extra-include-directories"
-                  value="..\;..\..\cbusdefs;..\..\CBUSlib;..\..\VLCB-defs;..\..\VLCBlib_PIC"/>
+                  value="..\;..\..\VLCB-defs;..\..\VLCBlib_PIC"/>
         <property key="favor-optimization-for" value="-speed,+space"/>
         <property key="garbage-collect-data" value="true"/>
         <property key="garbage-collect-functions" value="true"/>
@@ -243,7 +238,7 @@
         <property key="define-macros" value="HARDWARE=HW_CANMIO"/>
         <property key="disable-optimizations" value="false"/>
         <property key="extra-include-directories"
-                  value="..\;..\..\cbusdefs;..\..\CBUSlib;..\..\VLCB-defs;..\..\VLCBlib_PIC"/>
+                  value="..\;..\..\VLCB-defs;..\..\VLCBlib_PIC"/>
         <property key="favor-optimization-for" value="-speed,+space"/>
         <property key="garbage-collect-data" value="true"/>
         <property key="garbage-collect-functions" value="true"/>
@@ -389,7 +384,7 @@
         <property key="define-macros" value="HARDWARE=HW_CANPAN3"/>
         <property key="disable-optimizations" value="false"/>
         <property key="extra-include-directories"
-                  value="..\;..\..\cbusdefs;..\..\CBUSlib;..\..\VLCB-defs;..\..\VLCBlib_PIC"/>
+                  value="..\;..\..\VLCB-defs;..\..\VLCBlib_PIC"/>
         <property key="favor-optimization-for" value="-speed,+space"/>
         <property key="garbage-collect-data" value="true"/>
         <property key="garbage-collect-functions" value="true"/>
