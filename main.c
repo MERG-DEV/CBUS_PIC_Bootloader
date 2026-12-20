@@ -442,7 +442,9 @@ unsigned char reset_chk_command;
 // make sure cbus.h is not included before here
 void main(void) {
     unsigned char clkMHz = CLK_MHZ;
+#if defined(_18FXXQ83_FAMILY_)
     PCON0 = PCON1 = 0;
+#endif
 
 #if defined(_18F66K80_FAMILY_)
     BRGCON1 = CAN_BRGCON1;  // Work out BRGCON value from clock MHz to 3
