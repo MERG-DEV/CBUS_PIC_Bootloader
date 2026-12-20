@@ -150,8 +150,7 @@
  * 
  * Currently written for:
  *  XC8 compiler
- *     uses cbusdefs.h from cbusdefs 
- *     uses devincs.h from CBUSlib although this could probably be eliminated
+ *     uses vlcbdefs.h from VLCB-defs 
  *     Must be compiled with options:
  *         XC8 linker -> MEMORY model -> ROM ranges 0-07FF
  *     application code packed with this bootloader must be compiled with options:
@@ -164,17 +163,23 @@
 
 #include <xc.h>
 #include <stdint.h>
-#include <hwsettings.h>
+#include <nvm.h>
 #include <main.h>
 #include "vlcbdefs.h"
 
-#define BL_VERSION  3
+#define BL_VERSION  5
 const char bl_version[] = { 'B','L','_','V','E','R','S','I','O','N','=', BL_TYPE_IanHogg, BL_VERSION};
+const uint8_t * addressp = 0;
 
 // #define STATS        // Uncomment to collect stats of numbers of each type of message received
 #define SELF_VERIFY     // uncomment to read back data to ensure it has written ok
 
-#include <bl_romops.h>
+#if defined(_18F66K80_FAMILY_)
+#define BOOT_FLAG_ADDRESS   0x3FF
+#endif
+#if defined(_18FXXQ83_FAMILY_)
+#define BOOT_FLAG_ADDRESS   0x3FF
+#endif
 
 #define	PIC_HIGH_INT_VECT	0x0008	//HP interrupt vector redirect. Change if target is different
 #define	PIC_LOW_INT_VECT	0x0018	//LP interrupt vector redirect. Change if target is different.
@@ -387,40 +392,11 @@ enum CAN_OP_MODES CAN1_OperationModeGet(void);
 #define	CMD_CHK_RUN		0x03
 #define CMD_BOOT_TEST 	0x04	
             
-
-            
-typedef union {
-    struct {
-        unsigned char l;
-        unsigned char h;
-        unsigned char u;
-    } ;
-    uint24_t triple;
-} Integer24;
-
-//
-// Checksums
-//
-typedef union {
-    struct {
-        unsigned char l;
-        unsigned char h;
-    } ;
-    uint16_t word;
-} Integer16;
-
-
 void canInit(void);
 void canSendMessage(uint8_t cdBit);
 
 
-typedef struct ControlFrame {
-    Integer24 bootAddress;		// Address info	
-    unsigned char _unused0;		//(Reserved)
-    unsigned char bootControlBits;	// Boot Mode Control bits
-    unsigned char bootSpecialCommand;  // Special boot commands
-    Integer16 bootPCChecksum	;	// Chksum byte fromPC	
-} ControlFrame;
+
 /**
  * The Control Frame stores a copy of the last control frame received.
  * The bootAddress element provides the address of the start of the last 
@@ -436,6 +412,9 @@ typedef struct DataFrame {
 
 unsigned char frameLength;		
 Integer16 ourChecksum;	//16 bit checksum we're calculating
+
+Integer24 flashPageAddress;
+
 unsigned char verified;
 unsigned char w;    // general purpose
 volatile unsigned char * bufferPtr;
@@ -462,43 +441,27 @@ unsigned char reset_chk_command;
     
 // make sure cbus.h is not included before here
 void main(void) {
-    // Set bit rate as some apps use this to work out clock MHz
-    clkMHz = CLK_MHZ;
+    unsigned char clkMHz = CLK_MHZ;
+    PCON0 = PCON1 = 0;
 
-    /*
-     * The CAN baud rate pre-scaler is preset by the bootloader, so this code is written to be clock speed independent.
-     * The global variable clkMHz is set by reading in CAN prescaler value from BRGCON or CiCFG for use by any other routines
-     * that need to know the clock speed. Note that on the PIC32 the Peripheral bus prescaler setting will also need to be taken
-     * into accounts when configuring time related values for peripherals that use pbclk.
-     */
 #if defined(_18F66K80_FAMILY_)
     BRGCON1 = CAN_BRGCON1;  // Work out BRGCON value from clock MHz to 3
 
     // Turn off analogue
     ANCON0 = 0;
     ANCON1 = 0;
-    // initialise the CAN peripheral
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-    ANSELA = 0;         // Turn off analogue
-    ANSELB = 0;         // Turn off analogue
+    // Turn off analogue
+    ANSELA = 0;
+    ANSELB = 0;
 #endif
     // initialise the push button and LED ports
     SetPortDirections();  // make input
     
-#if defined(_18F66K80_FAMILY_)
-    EEADR = 0xFF;
-    EEADRH = 0xFF;
-#endif
-#if defined(_18FXXQ83_FAMILY_)
-    //Load NVMADR with the desired byte address
-    NVMADRU = 0x38;
-    NVMADRH = 0x03;
-    NVMADRL = 0xFF;
-#endif
     // next check if the bootflag is set and go to the application if clear
     // FLIM_SW == 0 when pressed
-    if ((ee_read() == 0) && (FLiM_SW)) {  // read last byte of EEPROM and check FLiM switch
+    if ((EEPROM_Read(BOOT_FLAG_ADDRESS) == 0) && (FLiM_SW)) {  // read last byte of EEPROM and check FLiM switch
 //#asm
         asm("goto "  ___mkstr(APP_RESET_VECT) );
 //#endasm
@@ -521,7 +484,7 @@ void main(void) {
     }
     
     // enable the 4x PLL
-    clkMHz = 64;
+    clkMHz *= 4;
 #if defined(_18F66K80_FAMILY_)
     OSCTUNEbits.PLLEN = 1; 
     BRGCON1 = (clkMHz/4 -1);    // adjust the CAN prescalar to 15
@@ -552,7 +515,7 @@ void main(void) {
     //Initialise the CAN peripheral ready for bootloading
     canInit();
     //Initialise the rom routines
-    initRomops();
+    initRomOps();
     
     ourChecksum.word = 0;
     verified = RESPONSE_NOK;
@@ -590,26 +553,7 @@ void main(void) {
             verified = RESPONSE_NOK;    // more data do no longer valid
 #ifdef STATS
             dataFrames++;
-#endif
-            // get the address. Load both the EE and Flash/CONFIG addresses.
-#if defined(_18F66K80_FAMILY_) 
-            TBLPTRU = controlFrame.bootAddress.u & 0x1F;
-            TBLPTRH = controlFrame.bootAddress.h;
-            TBLPTRL = controlFrame.bootAddress.l;
-            EEADRH = TBLPTRH;
-            EEADR = TBLPTRL;
-#endif
-#if defined(_18FXXQ83_FAMILY_)
-            NVMADRU = controlFrame.bootAddress.u;
-            NVMADRH = controlFrame.bootAddress.h;
-            NVMADRL = controlFrame.bootAddress.l;
-#endif
-            
-            // check if we need to auto increment ready for next data packet
-            if (controlFrame.bootControlBits & MODE_AUTO_INC) {
-                controlFrame.bootAddress.triple += frameLength;
-            }
-            
+#endif          
             // Now work out what type of memory we are accessing based upon top 4 bits of address
             // This also
             if ((controlFrame.bootAddress.u & ADDRESSU_TYPE_MASK) <= PROGRAM_ADDRESSU) { 
@@ -623,77 +567,48 @@ void main(void) {
                     // read flash memory
                     for (w=0; w<= READ_BYTES_QTY; w++) {
                         EECON1 = 0x80;  //Flash program space
-                        ((DataFrame *)(&TXB0D0))->data[w] = readFlashByte();
-                        TBLPTRL++;
-                        if (TBLPTRL==0) {
-                            TBLPTRH++;
-                            if (TBLPTRH==0) {
-                                TBLPTRU++;
-                            }
-                        }
+                        ((DataFrame *)(&TXB0D0))->data[w] = FLASH_Read();
+                        controlFrame.bootAddress.triple++;
                     }
                     TXB0DLC = READ_BYTES_QTY;
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                    // read fash memory
-                    // wait for buffer
-                    while (! C1FIFOSTA2Lbits.TFNRFNIF)
-                        ;
+                    // read flash memory
                     txFifoObj = (uint8_t*) C1FIFOUA2;
                     for (w=0; w<= READ_BYTES_QTY; w++) {
-                        txFifoObj[TX_D0+w] = readFlashByte();
-                        TBLPTRL++;
-                        if (TBLPTRL==0) {
-                            TBLPTRH++;
-                            if (TBLPTRH==0) {
-                                TBLPTRU++;
-                            }
-                        }
+                        txFifoObj[TX_D0+w] = FLASH_Read();
+                        controlFrame.bootAddress.triple++;
                     }
                     txFifoObj[TX_DLC] = TX_IDE | READ_BYTES_QTY;
 #endif
                     canSendMessage(1);  // send with data
                 } else {
                     // write flash memory
-#if defined(_18F66K80_FAMILY_)
-                    if (TBLPTRH >= PROGRAM_LOWER_ADDRESSH)
-#endif
-#if defined(_18FXXQ83_FAMILY_)
-                    if ((NVMADRU > 0) || (NVMADRH >=PROGRAM_LOWER_ADDRESSH))
-#endif
+                    if ((controlFrame.bootAddress.h >= PROGRAM_LOWER_ADDRESSH)
+                            || (controlFrame.bootAddress.u > 0))
                     {
                         /* The erase is done as part of flushFlash() */
                         if ( controlFrame.bootControlBits & MODE_ERASE_ONLY) {
-                            eraseFlash();
+#if defined(_18F66K80_FAMILY_)
+                            flashPageAddress = controlFrame.bootAddress;
+#endif
+                            eraseFlashPage();
                         } else {
                             // do write
-                            /* Writing of flash is done in blocks. The underlying 
+                            /* Writing of flash is done in pages. The underlying 
                              * writeFlashByte function handles the handling of 
-                             * the block buffer.
+                             * the page buffer.
                              */
                             for (w=0; w<frameLength; w++) {
 #if defined(_18F66K80_FAMILY_)
-                                writeFlashByte(((DataFrame*)&RXB0D0)->data[w]);
+                                FLASH_Write(((DataFrame*)&RXB0D0)->data[w]);
                                 ourChecksum.word += (((DataFrame*)&RXB0D0)->data[w]);
-                                TBLPTRL++;  // increment pointer
-                                if (TBLPTRL==0) {
-                                    TBLPTRH++;
-                                    if (TBLPTRH==0) {
-                                        TBLPTRU++;
-                                    }
-                                }
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                                writeFlashByte(rxFifoObj[RX_D0+w]);
+                                FLASH_Write(rxFifoObj[RX_D0+w]);
                                 ourChecksum.word += rxFifoObj[RX_D0+w];
-                                NVMADRL++;  // increment pointer
-                                if (NVMADRL==0) {
-                                    NVMADRH++;
-                                    if (NVMADRH==0) {
-                                        NVMADRU++;
-                                    }
-                                }
 #endif
+                                controlFrame.bootAddress.triple++;
                                 /* Verify is done within flushFlash */
                             }
                         } 
@@ -718,28 +633,16 @@ void main(void) {
 #if defined(_18F66K80_FAMILY_)
                     for (w=0; w<= READ_BYTES_QTY; w++) {
                         EECON1 = 0xC0;  //Flash configuration space
-                        ((DataFrame *)(&TXB0D0))->data[w] = readFlashByte();
-                        TBLPTRL++;
-                        if (TBLPTRL==0) {
-                             TBLPTRH++;
-                        }
+                        ((DataFrame *)(&TXB0D0))->data[w] = FLASH_Read();
+                        controlFrame.bootAddress.triple++;
                     }
                     TXB0DLC = READ_BYTES_QTY;
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                    // wait for buffer
-                    while (! C1FIFOSTA2Lbits.TFNRFNIF)
-                        ;
                     txFifoObj = (uint8_t*) C1FIFOUA2;
                     for (w=0; w<= READ_BYTES_QTY; w++) {
-                        txFifoObj[TX_D0+w] = readFlashByte();
-                        TBLPTRL++;
-                        if (TBLPTRL==0) {
-                            TBLPTRH++;
-                            if (TBLPTRH==0) {
-                                TBLPTRU++;
-                            }
-                        }
+                        txFifoObj[TX_D0+w] = FLASH_Read();
+                        controlFrame.bootAddress.triple++;
                     }
                     txFifoObj[TX_DLC] = TX_IDE | READ_BYTES_QTY;
 #endif
@@ -748,7 +651,6 @@ void main(void) {
                     // write CONFIG
                     for (w=0; w<frameLength; w++) {
                         // no need to erase config bytes
-                        CLRWDT();   // ensure watchdog is cleared whilst writing
                         
                         /* Cannot perform SELF_VERIFY for CONFIG as FCU fills in
                          * missing CONFIG values, such as 0x30004, with 0xFF but these are read back 
@@ -756,21 +658,15 @@ void main(void) {
                          */
 #if defined(_18F66K80_FAMILY_)
                         // write config byte
-                        writeConfigByte(((DataFrame*)&RXB0D0)->data[w]);
+                        FLASH_Write(((DataFrame*)&RXB0D0)->data[w]);
+                        controlFrame.bootAddress.triple++;
                         ourChecksum.word += (((DataFrame*)&RXB0D0)->data[w]);
-                        TBLPTRL++;
-                        if (TBLPTRL==0) {
-                             TBLPTRH++;
-                        }
 #endif
 #if defined(_18FXXQ83_FAMILY_)
                         // write config byte
-                        writeConfigByte(rxFifoObj[RX_D0+w]);
+                        FLASH_Write(rxFifoObj[RX_D0+w]);
+                        controlFrame.bootAddress.triple++;
                         ourChecksum.word += rxFifoObj[RX_D0+w];
-                        TBLPTRL++;
-                        if (TBLPTRL==0) {
-                             TBLPTRH++;
-                        }
 #endif
                     }
                 }
@@ -785,22 +681,16 @@ void main(void) {
                     // read
 #if defined(_18F66K80_FAMILY_)
                     for (w=0; w<= READ_BYTES_QTY; w++) {
-                        ((DataFrame *)(&TXB0D0))->data[w] = ee_read();
-                        EEADR++;
-                        if (EEADR == 0) EEADRH++;
+                        ((DataFrame *)(&TXB0D0))->data[w] = EEPROM_Read((eeprom_address_t)controlFrame.bootAddress.triple);
+                        controlFrame.bootAddress.triple++;
                     }
                     TXB0DLC = READ_BYTES_QTY;
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                    while (! C1FIFOSTA2Lbits.TFNRFNIF)
-                        ;
                     txFifoObj = (uint8_t*) C1FIFOUA2;
                     for (w=0; w<= READ_BYTES_QTY; w++) {
-                        txFifoObj[TX_D0+w] = ee_read();
-                        NVMADRL++;
-                        if (NVMADRL==0) {
-                             NVMADRH++;
-                        }
+                        txFifoObj[TX_D0+w] = EEPROM_Read(controlFrame.bootAddress.triple);
+                        controlFrame.bootAddress.triple++;
                     }
                     txFifoObj[TX_DLC] = TX_IDE | READ_BYTES_QTY;
 #endif
@@ -809,20 +699,14 @@ void main(void) {
                     // do write
 #if defined(_18F66K80_FAMILY_)
                     for (w=0; w<frameLength; w++) {
-                        ee_write(((DataFrame*)&RXB0D0)->data[w]);
+                        EEPROM_WriteNoVerify((eeprom_address_t)controlFrame.bootAddress.triple++, ((DataFrame*)&RXB0D0)->data[w]);
                         ourChecksum.word += (((DataFrame*)&RXB0D0)->data[w]);
-                        EEADR++;
-                        if (EEADR == 0) EEADRH++;
                     }
 #endif
 #if defined(_18FXXQ83_FAMILY_)
                     for (w=0; w<frameLength; w++) {
-                        ee_write(rxFifoObj[RX_D0+w]);
+                        EEPROM_WriteNoVerify((eeprom_address_t)controlFrame.bootAddress.triple++, (rxFifoObj[RX_D0+w]));
                         ourChecksum.word += rxFifoObj[RX_D0+w];
-                        NVMADRL++;
-                        if (NVMADRL==0) {
-                             NVMADRH++;
-                        }
                     }
 #endif
                 }
@@ -840,8 +724,6 @@ void main(void) {
                 TXB0DLC = 1;
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                while (! C1FIFOSTA2Lbits.TFNRFNIF)
-                    ;
                 txFifoObj = (uint8_t*) C1FIFOUA2;
 #ifdef MODE_SELF_VERIFY
                 txFifoObj[TX_D0] = errorStatus ? RESPONSE_NAK : RESPONSE_ACK;
@@ -852,7 +734,10 @@ void main(void) {
 #endif
                 canSendMessage(0);  // send with control
             }
-            
+            // check if we need to undo auto increment ready for next data packet
+            if (! (controlFrame.bootControlBits & MODE_AUTO_INC)) {
+                controlFrame.bootAddress.triple -= frameLength;
+            }    
         } else {
             /******************
              * Control  frame
@@ -862,7 +747,11 @@ void main(void) {
 #endif
             // we probably need to flush the Program Flash buffer. No harm done
             // if we don't need to do it.
-            flushFlash();
+#if defined (_18F66K80_FAMILY_)
+            flashPageAddress = controlFrame.bootAddress;
+#endif
+            flushFlashPage();
+
             //Copy the control frame info to save the programming address
             controlFramePtr = (unsigned char*)&controlFrame;
 #if defined(_18F66K80_FAMILY_)
@@ -892,16 +781,14 @@ void main(void) {
                 // If not verified then ignore request and leave in bootloader
                 if (verified == RESPONSE_OK) {
                    // Clear the boot flag and enter the application
-    #if defined(_18F66K80_FAMILY_)
-                    EEADR = 0xFF;
-                    EEADRH = 0xFF;
-    #endif
-    #if defined(_18FXXQ83_FAMILY_)
-                    NVMADRU = 0x38;
-                    NVMADRH = 0x03;
-                    NVMADRL = 0xFF;
-    #endif
-                    ee_write(0);
+                    EEPROM_WriteNoVerify(BOOT_FLAG_ADDRESS, 0);
+                    // wait to complete
+#if defined(_18F66K80_FAMILY_)
+#endif
+#if defined(_18FXXQ83_FAMILY_)
+                    while (NVMCON0bits.GO)
+                        ;
+#endif
                     LED1Y = LED_OFF;
                     LED2G = LED_OFF;
                     RESET();
@@ -942,8 +829,6 @@ void main(void) {
                 TXB0DLC = 1;
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                while (! C1FIFOSTA2Lbits.TFNRFNIF)
-                    ;
                 txFifoObj = (uint8_t*) C1FIFOUA2;
 #ifdef MODE_SELF_VERIFY
                 verified = (((ourChecksum.word + controlFrame.bootPCChecksum.word) != 0) || (errorStatus)) ? 
@@ -969,8 +854,6 @@ void main(void) {
                 TXB0DLC = 1;
 #endif
 #if defined(_18FXXQ83_FAMILY_)
-                while (! C1FIFOSTA2Lbits.TFNRFNIF)
-                    ;
                 txFifoObj = (uint8_t*) C1FIFOUA2;
                 txFifoObj[TX_D0] = RESPONSE_BOOT;
                 txFifoObj[TX_DLC] = TX_IDE | 1;
@@ -1116,17 +999,13 @@ void canInit(void)
     C1FIFOCON2L = 0x80; // TXEN enabled; RTREN disabled; RXTSEN disabled; TXATIE disabled; RXOVIE disabled; TFERFFIE disabled; TFHRFHIE disabled; TFNRFNIE disabled;
     C1FIFOCON2H = 0x04; // FRESET enabled; TXREQ disabled; UINC disabled;
     C1FIFOCON2U = 0x60; // TXAT unlimited retransmission attempts; TXPRI 0 (low);
-    C1FIFOCON2T = (((CAN1_FIFO2_PAYLOAD_SIZE<32) ? (CAN1_FIFO2_PAYLOAD_SIZE/4)-2 :
-                        (CAN1_FIFO2_PAYLOAD_SIZE==32) ? 5 :
-                                                (CAN1_FIFO2_PAYLOAD_SIZE/16)+3) << 5) | (CAN1_FIFO2_SIZE-1);// PLSIZE 8; FSIZE 32;
+    C1FIFOCON2T = 0x1F; // PLSIZE 8; FSIZE 32;
 
     // Normal RX FIFO
     C1FIFOCON3L = 0x08; // TXEN disabled; RTREN disabled; RXTSEN disabled; TXATIE disabled; RXOVIE disabled; TFERFFIE disabled; TFHRFHIE disabled; TFNRFNIE disabled;
     C1FIFOCON3H = 0x04; // FRESET enabled; TXREQ disabled; UINC disabled;
     C1FIFOCON3U = 0x00; // TXAT retransmission disabled; TXPRI 1;
-    C1FIFOCON3T = (((CAN1_FIFO3_PAYLOAD_SIZE<32) ? (CAN1_FIFO3_PAYLOAD_SIZE/4)-2 :
-                        (CAN1_FIFO3_PAYLOAD_SIZE==32) ? 5 :
-                                                (CAN1_FIFO3_PAYLOAD_SIZE/16)+3) << 5) | (CAN1_FIFO3_SIZE-1); // PLSIZE 8; FSIZE 32;
+    C1FIFOCON3T = 0x1F; // PLSIZE 8; FSIZE 32;
 
     // Filter 0 for All Extended messages
     //C1FLTOBJ0L = 0b00000000;
@@ -1154,5 +1033,16 @@ void CAN1_OperationModeSet(const enum CAN_OP_MODES requestMode)
         ;
 }
 
+#endif
+
+/************************************
+ * CONFIG
+ ************************************/
+
+#if defined(_18F66K80_FAMILY_)
+#include "vlcb_config_k80.h"
+#endif
+#if defined(_18FXXQ83_FAMILY_)
+#include "vlcb_config_q83.h"
 #endif
 
